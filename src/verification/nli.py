@@ -10,10 +10,17 @@ from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 from src.retrieval.reranker import RankedCandidate
 
-NLI_MODEL = "cross-encoder/nli-MiniLM2-L6-H768"
+NLI_MODEL = "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
 ClaimStatus = Literal["supported", "contradicted", "unsupported"]
 Granularity = Literal["chunk", "span"]
 PairScorer = Callable[[list[tuple[str, str]]], list[dict[str, float]]]
+
+STOP_WORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "what",
+    "when", "where", "which", "were", "have", "into", "about",
+    "across", "their", "there", "these", "those", "does", "used",
+    "only", "are", "was", "been", "has", "had", "our", "its",
+}
 
 
 class ClaimVerdict(BaseModel):
@@ -34,6 +41,13 @@ class VerificationReport(BaseModel):
     unsupported_count: int
     support_rate: float
     is_grounded: bool
+
+
+def normalize_for_nli(text: str) -> str:
+    cleaned = re.sub(r"<!--.*?-->", " ", text)
+    cleaned = re.sub(r"(?<=\d),(?=\d{3}\b)", "", cleaned)
+    cleaned = re.sub(r"(?<=[A-Za-z])_(?=[A-Za-z])", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def split_claims(answer: str) -> list[str]:
@@ -75,13 +89,13 @@ def _linearize_table_lines(lines: list[str]) -> list[str]:
     return spans
 
 
-def extract_evidence_spans(chunk_text: str, window_size: int = 2) -> list[str]:
+def extract_evidence_spans(chunk_text: str, max_window: int = 3) -> list[str]:
     lines = chunk_text.splitlines()
     table_lines = [ln for ln in lines if ln.lstrip().startswith("|")]
     prose_lines = [ln for ln in lines if not ln.lstrip().startswith("|")]
 
     spans: list[str] = []
-    prose = re.sub(r"\s+", " ", " ".join(prose_lines)).strip()
+    prose = normalize_for_nli(" ".join(prose_lines))
     if prose:
         sentences = [
             s.strip()
@@ -89,45 +103,59 @@ def extract_evidence_spans(chunk_text: str, window_size: int = 2) -> list[str]:
             if len(s.strip()) >= 12
         ]
         spans.extend(sentences)
-        if window_size >= 2 and len(sentences) >= 2:
-            for i in range(len(sentences) - 1):
-                spans.append(f"{sentences[i]} {sentences[i + 1]}")
+        for win in range(2, max_window + 1):
+            if len(sentences) >= win:
+                for i in range(len(sentences) - win + 1):
+                    spans.append(" ".join(sentences[i : i + win]))
 
-    spans.extend(_linearize_table_lines(table_lines))
+    for row_span in _linearize_table_lines(table_lines):
+        spans.append(normalize_for_nli(row_span))
 
     if not spans and chunk_text.strip():
-        spans.append(chunk_text.strip())
+        spans.append(normalize_for_nli(chunk_text))
 
     seen: set[str] = set()
     unique: list[str] = []
     for sp in spans:
-        if sp not in seen:
+        if sp and sp not in seen:
             seen.add(sp)
             unique.append(sp)
     return unique
 
 
-def _token_overlap(a: str, b: str) -> float:
-    ta = set(re.findall(r"[a-z0-9]+", a.lower()))
-    tb = set(re.findall(r"[a-z0-9]+", b.lower()))
-    if not ta or not tb:
+def _content_tokens(text: str) -> set[str]:
+    norm = normalize_for_nli(text).lower()
+    raw = re.findall(r"[a-z0-9]+", norm)
+    return {t for t in raw if (t.isdigit() or (len(t) >= 3 and t not in STOP_WORDS))}
+
+
+def _span_relevance(claim: str, span: str) -> float:
+    c_tokens = _content_tokens(claim)
+    s_tokens = _content_tokens(span)
+    if not c_tokens or not s_tokens:
         return 0.0
-    return len(ta & tb) / max(len(ta), 1)
+    overlap = len(c_tokens & s_tokens) / max(len(c_tokens), 1)
+    claim_nums = {t for t in c_tokens if t.isdigit()}
+    span_nums = {t for t in s_tokens if t.isdigit()}
+    num_bonus = 0.25 if (claim_nums and span_nums) else 0.0
+    if claim_nums and (claim_nums & span_nums):
+        num_bonus = 0.50
+    return overlap + num_bonus
 
 
 def _select_candidate_spans(
     claim: str,
     evidence: list[RankedCandidate],
     granularity: Granularity,
-    max_spans: int = 24,
+    max_spans: int = 12,
 ) -> list[tuple[str, RankedCandidate]]:
     if granularity == "chunk":
-        return [(chunk.text, chunk) for chunk in evidence]
+        return [(normalize_for_nli(chunk.text), chunk) for chunk in evidence]
 
     pool: list[tuple[float, int, str, RankedCandidate]] = []
     for chunk_idx, chunk in enumerate(evidence):
         for span in extract_evidence_spans(chunk.text):
-            score = _token_overlap(claim, span) + (0.1 / (chunk_idx + 1))
+            score = _span_relevance(claim, span) + (0.15 / (chunk_idx + 1))
             pool.append((score, chunk_idx, span, chunk))
 
     pool.sort(key=lambda item: item[0], reverse=True)
@@ -167,8 +195,8 @@ class ClaimVerifier:
             return self._custom_scorer(pairs)
 
         assert self.tokenizer is not None and self.model is not None
-        premises = [p for p, _ in pairs]
-        hypotheses = [h for _, h in pairs]
+        premises = [normalize_for_nli(p) for p, _ in pairs]
+        hypotheses = [normalize_for_nli(h) for _, h in pairs]
         encoded = self.tokenizer(
             premises,
             hypotheses,

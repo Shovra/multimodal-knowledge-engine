@@ -102,6 +102,7 @@ def main() -> None:
             ),
         ]
 
+        print(f"\nVerifier backbone: {verifier.model_name}")
         modes: list[Granularity] = ["chunk", "span"]
         for gran in modes:
             correct = 0

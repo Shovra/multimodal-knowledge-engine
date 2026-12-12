@@ -2,6 +2,7 @@ from src.retrieval.reranker import RankedCandidate, should_refuse
 from src.verification.nli import (
     ClaimVerifier,
     extract_evidence_spans,
+    normalize_for_nli,
     split_claims,
 )
 
@@ -20,6 +21,14 @@ def _candidate(doc_id: str, text: str, logit: float) -> RankedCandidate:
     )
 
 
+def test_normalize_for_nli_cleans_comments_commas_and_underscores() -> None:
+    raw = "DocLayNet has 80,863 pages. <!-- image --> We used warmup_steps = 4000."
+    cleaned = normalize_for_nli(raw)
+    assert "<!--" not in cleaned
+    assert "80863" in cleaned
+    assert "warmup steps = 4000" in cleaned
+
+
 def test_split_claims_preserves_decimals() -> None:
     text = "Transformer big achieved 28.4 BLEU. Training took 3.5 days."
     claims = split_claims(text)
@@ -34,7 +43,7 @@ def test_extract_evidence_spans_linearizes_tables_and_windows() -> None:
         "| Model | BLEU |\n| --- | --- |\n| Transformer Big | 28.4 |"
     )
     spans = extract_evidence_spans(chunk)
-    assert any("80,863 unique pages" in s for s in spans)
+    assert any("80863 unique pages" in s for s in spans)
     assert any("Model: Transformer Big; BLEU: 28.4" in s for s in spans)
 
 
