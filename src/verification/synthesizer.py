@@ -149,5 +149,5 @@ class AnswerSynthesizer:
             data = resp.json()
             content = data["choices"][0]["message"]["content"]
             return str(content).strip()
-        except Exception:
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
             return None

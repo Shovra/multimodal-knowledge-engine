@@ -1,0 +1,9 @@
+*
+!src
+!src/**
+!evals
+!evals/**
+!requirements.txt
+!README.md
+**/__pycache__/
+**/*.pyc

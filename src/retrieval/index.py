@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -13,8 +14,16 @@ SearchMode = Literal["dense", "hybrid"]
 
 
 class HybridRetriever:
-    def __init__(self, storage_path: Path | str = "data/qdrant_local") -> None:
-        self.client = QdrantClient(path=str(storage_path))
+    def __init__(
+        self,
+        storage_path: Path | str = "data/qdrant_local",
+        url: str | None = None,
+    ) -> None:
+        resolved_url = url if url is not None else os.getenv("QDRANT_URL")
+        if resolved_url:
+            self.client = QdrantClient(url=resolved_url)
+        else:
+            self.client = QdrantClient(path=str(storage_path))
 
     def close(self) -> None:
         self.client.close()
