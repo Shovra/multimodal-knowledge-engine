@@ -1,0 +1,63 @@
+from src.retrieval.reranker import RankedCandidate, should_refuse
+from src.verification.nli import ClaimVerifier, split_claims
+
+
+def _candidate(doc_id: str, text: str, logit: float) -> RankedCandidate:
+    return RankedCandidate(
+        chunk_id=f"{doc_id}_0",
+        doc_id=doc_id,
+        chunk_type="text",
+        section_title="Results",
+        page_numbers=[1],
+        text=text,
+        retrieval_score=0.75,
+        rerank_logit=logit,
+        rerank_prob=0.9,
+    )
+
+
+def test_split_claims_preserves_decimals() -> None:
+    text = "Transformer big achieved 28.4 BLEU. Training took 3.5 days."
+    claims = split_claims(text)
+    assert len(claims) == 2
+    assert "28.4" in claims[0]
+    assert "3.5" in claims[1]
+
+
+def test_refusal_gating_threshold() -> None:
+    strong = [_candidate("doc1", "Relevant text", logit=3.2)]
+    weak = [_candidate("doc1", "Unrelated text", logit=-6.4)]
+    assert should_refuse([], min_logit=0.0) is True
+    assert should_refuse(strong, min_logit=0.0) is False
+    assert should_refuse(weak, min_logit=0.0) is True
+
+
+def test_claim_verifier_classifies_statuses() -> None:
+    def fake_scorer(pairs: list[tuple[str, str]]) -> list[dict[str, float]]:
+        out: list[dict[str, float]] = []
+        for _, claim in pairs:
+            if "4000" in claim:
+                out.append({"entailment": 0.92, "contradiction": 0.02, "neutral": 0.06})
+            elif "99999" in claim:
+                out.append({"entailment": 0.03, "contradiction": 0.88, "neutral": 0.09})
+            else:
+                out.append({"entailment": 0.15, "contradiction": 0.10, "neutral": 0.75})
+        return out
+
+    verifier = ClaimVerifier(scorer=fake_scorer)
+    evidence = [_candidate("attention_2017", "We used 4000 warmup steps.", logit=4.1)]
+
+    answer = (
+        "Training used 4000 warmup steps. "
+        "Training used 99999 warmup steps. "
+        "The lab served coffee on Fridays."
+    )
+    report = verifier.verify_answer(answer, evidence)
+
+    assert [c.status for c in report.claims] == [
+        "supported",
+        "contradicted",
+        "unsupported",
+    ]
+    assert report.claims[0].cited_doc_id == "attention_2017"
+    assert report.is_grounded is False
