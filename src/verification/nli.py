@@ -45,6 +45,7 @@ class VerificationReport(BaseModel):
 
 def normalize_for_nli(text: str) -> str:
     cleaned = re.sub(r"<!--.*?-->", " ", text)
+    cleaned = re.sub(r"\\([_*#\[\]()])", r"\1", cleaned)
     cleaned = re.sub(r"(?<=\d),(?=\d{3}\b)", "", cleaned)
     cleaned = re.sub(r"(?<=[A-Za-z])_(?=[A-Za-z])", " ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
@@ -162,6 +163,12 @@ def _select_candidate_spans(
     return [(span, chunk) for _, _, span, chunk in pool[:max_spans]]
 
 
+def _build_premise(span: str, src: RankedCandidate) -> str:
+    if not src.doc_context:
+        return span
+    return f"{src.doc_context} Evidence: {span}"
+
+
 class ClaimVerifier:
     def __init__(
         self,
@@ -254,7 +261,7 @@ class ClaimVerifier:
                 evidence,
                 granularity=granularity,
             )
-            pairs = [(span, claim) for span, _ in span_items]
+            pairs = [(_build_premise(span, src), claim) for span, src in span_items]
             scores = self.score_nli_pairs(pairs)
 
             best_ent_idx = max(

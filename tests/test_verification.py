@@ -1,3 +1,5 @@
+from src.ingestion.models import ParsedDocument
+from src.retrieval.chunker import extract_doc_context
 from src.retrieval.reranker import RankedCandidate, should_refuse
 from src.verification.nli import (
     ClaimVerifier,
@@ -21,12 +23,30 @@ def _candidate(doc_id: str, text: str, logit: float) -> RankedCandidate:
     )
 
 
-def test_normalize_for_nli_cleans_comments_commas_and_underscores() -> None:
-    raw = "DocLayNet has 80,863 pages. <!-- image --> We used warmup_steps = 4000."
+def test_normalize_for_nli_cleans_comments_escapes_and_commas() -> None:
+    raw = r"DocLayNet has 80,863 pages. <!-- image --> We used warmup\_steps = 4000."
     cleaned = normalize_for_nli(raw)
     assert "<!--" not in cleaned
     assert "80863" in cleaned
     assert "warmup steps = 4000" in cleaned
+
+
+def test_extract_doc_context_captures_title_and_abstract() -> None:
+    doc = ParsedDocument(
+        doc_id="attention_2017",
+        filename="attention_2017.pdf",
+        sha256="b" * 64,
+        num_pages=15,
+        markdown=(
+            "## Attention Is All You Need\n\n"
+            "## Abstract\n\n"
+            "We propose a new simple network architecture, the Transformer.\n\n"
+            "## 1 Introduction\n\nBody text here."
+        ),
+    )
+    ctx = extract_doc_context(doc)
+    assert "Attention Is All You Need" in ctx
+    assert "Transformer" in ctx
 
 
 def test_split_claims_preserves_decimals() -> None:

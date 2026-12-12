@@ -15,6 +15,7 @@ class RankedCandidate(BaseModel):
     doc_id: str
     chunk_type: str = "text"
     section_title: str = ""
+    doc_context: str = ""
     page_numbers: list[int] = Field(default_factory=list)
     text: str
     retrieval_score: float
@@ -85,6 +86,7 @@ class CrossEncoderReranker:
                     doc_id=str(payload.get("doc_id", "")),
                     chunk_type=str(payload.get("chunk_type", "text")),
                     section_title=str(payload.get("section_title", "")),
+                    doc_context=str(payload.get("doc_context", "")),
                     page_numbers=list(payload.get("page_numbers", [])),
                     text=str(payload.get("text", "")),
                     retrieval_score=float(getattr(point, "score", 0.0)),

@@ -16,12 +16,47 @@ class Chunk(BaseModel):
     doc_id: str
     chunk_type: ChunkType
     section_title: str = ""
+    doc_context: str = ""
     page_numbers: list[int] = Field(default_factory=list)
     text: str
 
 
 def make_chunk_id(doc_id: str, strategy: str, index: int) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{doc_id}:{strategy}:{index}"))
+
+
+def extract_doc_context(doc: ParsedDocument, max_chars: int = 600) -> str:
+    cleaned = re.sub(r"<!--.*?-->", " ", doc.markdown)
+    title = doc.doc_id
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            candidate = stripped.lstrip("#").strip()
+            if candidate and candidate.lower() != "abstract":
+                title = candidate
+                break
+
+    abstract_match = re.search(
+        r"(?im)^(?:#{1,6}\s*)?abstract\s*$([\s\S]*?)(?=^#{1,6}\s+|\Z)",
+        cleaned,
+    )
+    body = abstract_match.group(1) if abstract_match else cleaned
+    prose_lines = [
+        ln.strip()
+        for ln in body.splitlines()
+        if ln.strip()
+        and not ln.lstrip().startswith("|")
+        and not ln.lstrip().startswith("#")
+    ]
+    prose = re.sub(r"\s+", " ", " ".join(prose_lines)).strip()
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+", prose)
+        if len(s.strip()) >= 15
+    ]
+    lead = " ".join(sentences[:4])
+    combined = f"Document: {title}. {lead}".strip()
+    return combined[:max_chars].strip()
 
 
 def naive_chunk_document(
@@ -84,6 +119,7 @@ def structure_aware_chunk_document(
     max_chars: int = 1100,
 ) -> list[Chunk]:
     chunks: list[Chunk] = []
+    doc_context = extract_doc_context(doc)
     idx = 0
 
     sections = re.split(r"(?m)(?=^#{1,6}\s+)", doc.markdown)
@@ -108,6 +144,7 @@ def structure_aware_chunk_document(
                     doc_id=doc.doc_id,
                     chunk_type="text",
                     section_title=heading,
+                    doc_context=doc_context,
                     text=piece,
                 )
             )
@@ -124,6 +161,7 @@ def structure_aware_chunk_document(
                 doc_id=doc.doc_id,
                 chunk_type="table",
                 section_title=table.table_id,
+                doc_context=doc_context,
                 page_numbers=table.page_numbers,
                 text=table_text,
             )
