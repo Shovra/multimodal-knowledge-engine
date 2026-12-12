@@ -6,3 +6,5 @@ __pycache__/
 data/raw_pdfs/
 data/processed/
 data/qdrant_local/
+
+logs/
