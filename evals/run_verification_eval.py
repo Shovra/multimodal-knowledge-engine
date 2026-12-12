@@ -7,7 +7,7 @@ from evals.run_retrieval_eval import (
 )
 from src.retrieval.index import HybridRetriever
 from src.retrieval.reranker import CrossEncoderReranker, should_refuse
-from src.verification.nli import ClaimVerifier
+from src.verification.nli import ClaimVerifier, Granularity
 
 
 def main() -> None:
@@ -79,7 +79,6 @@ def main() -> None:
             f"{avg_ans:+.2f} | {avg_trap:+.2f} | {refusal_acc:.2f} |"
         )
 
-        print("\n### Claim-Level NLI Verification Stress Test")
         test_cases = [
             (
                 "q001",
@@ -103,16 +102,27 @@ def main() -> None:
             ),
         ]
 
-        print("| Query | Expected | Predicted | Entail | Contra | Cited Doc |")
-        print("| :--- | :--- | :--- | ---: | ---: | :--- |")
-        for qid, claim_text, expected in test_cases:
-            report = verifier.verify_answer(claim_text, cached_evidence.get(qid, []))
-            v = report.claims[0]
-            print(
-                f"| {qid} | {expected} | {v.status} | "
-                f"{v.entailment_score:.2f} | {v.contradiction_score:.2f} | "
-                f"{v.cited_doc_id or 'none'} |"
-            )
+        modes: list[Granularity] = ["chunk", "span"]
+        for gran in modes:
+            correct = 0
+            print(f"\n### Claim-Level NLI Stress Test ({gran}-level premise)")
+            print("| Query | Expected | Predicted | Entail | Contra | Cited Doc |")
+            print("| :--- | :--- | :--- | ---: | ---: | :--- |")
+            for qid, claim_text, expected in test_cases:
+                report = verifier.verify_answer(
+                    claim_text,
+                    cached_evidence.get(qid, []),
+                    granularity=gran,
+                )
+                v = report.claims[0]
+                if v.status == expected:
+                    correct += 1
+                print(
+                    f"| {qid} | {expected} | {v.status} | "
+                    f"{v.entailment_score:.2f} | {v.contradiction_score:.2f} | "
+                    f"{v.cited_doc_id or 'none'} |"
+                )
+            print(f"Accuracy ({gran}): {correct}/{len(test_cases)}")
     finally:
         retriever.close()
 

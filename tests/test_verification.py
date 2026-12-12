@@ -1,5 +1,9 @@
 from src.retrieval.reranker import RankedCandidate, should_refuse
-from src.verification.nli import ClaimVerifier, split_claims
+from src.verification.nli import (
+    ClaimVerifier,
+    extract_evidence_spans,
+    split_claims,
+)
 
 
 def _candidate(doc_id: str, text: str, logit: float) -> RankedCandidate:
@@ -22,6 +26,16 @@ def test_split_claims_preserves_decimals() -> None:
     assert len(claims) == 2
     assert "28.4" in claims[0]
     assert "3.5" in claims[1]
+
+
+def test_extract_evidence_spans_linearizes_tables_and_windows() -> None:
+    chunk = (
+        "DocLayNet provides 80,863 unique pages. It spans six categories.\n"
+        "| Model | BLEU |\n| --- | --- |\n| Transformer Big | 28.4 |"
+    )
+    spans = extract_evidence_spans(chunk)
+    assert any("80,863 unique pages" in s for s in spans)
+    assert any("Model: Transformer Big; BLEU: 28.4" in s for s in spans)
 
 
 def test_refusal_gating_threshold() -> None:
@@ -60,4 +74,5 @@ def test_claim_verifier_classifies_statuses() -> None:
         "unsupported",
     ]
     assert report.claims[0].cited_doc_id == "attention_2017"
+    assert report.claims[0].cited_span == "We used 4000 warmup steps."
     assert report.is_grounded is False

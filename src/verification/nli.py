@@ -12,6 +12,7 @@ from src.retrieval.reranker import RankedCandidate
 
 NLI_MODEL = "cross-encoder/nli-MiniLM2-L6-H768"
 ClaimStatus = Literal["supported", "contradicted", "unsupported"]
+Granularity = Literal["chunk", "span"]
 PairScorer = Callable[[list[tuple[str, str]]], list[dict[str, float]]]
 
 
@@ -23,6 +24,7 @@ class ClaimVerdict(BaseModel):
     cited_doc_id: str | None = None
     cited_chunk_id: str | None = None
     cited_pages: list[int] = Field(default_factory=list)
+    cited_span: str | None = None
 
 
 class VerificationReport(BaseModel):
@@ -40,6 +42,96 @@ def split_claims(answer: str) -> list[str]:
         return []
     parts = re.split(r"(?<=[.!?])\s+", cleaned)
     return [part.strip() for part in parts if len(part.strip()) >= 8]
+
+
+def _linearize_table_lines(lines: list[str]) -> list[str]:
+    rows: list[list[str]] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        if set(stripped) <= {"|", "-", ":", " "}:
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if any(cells):
+            rows.append(cells)
+
+    if not rows:
+        return []
+    if len(rows) == 1:
+        return [", ".join(c for c in rows[0] if c)]
+
+    headers = rows[0]
+    spans: list[str] = []
+    for row in rows[1:]:
+        pairs = []
+        for idx, val in enumerate(row):
+            if not val:
+                continue
+            head = headers[idx] if idx < len(headers) and headers[idx] else f"Col{idx}"
+            pairs.append(f"{head}: {val}")
+        if pairs:
+            spans.append("; ".join(pairs))
+    return spans
+
+
+def extract_evidence_spans(chunk_text: str, window_size: int = 2) -> list[str]:
+    lines = chunk_text.splitlines()
+    table_lines = [ln for ln in lines if ln.lstrip().startswith("|")]
+    prose_lines = [ln for ln in lines if not ln.lstrip().startswith("|")]
+
+    spans: list[str] = []
+    prose = re.sub(r"\s+", " ", " ".join(prose_lines)).strip()
+    if prose:
+        sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?])\s+", prose)
+            if len(s.strip()) >= 12
+        ]
+        spans.extend(sentences)
+        if window_size >= 2 and len(sentences) >= 2:
+            for i in range(len(sentences) - 1):
+                spans.append(f"{sentences[i]} {sentences[i + 1]}")
+
+    spans.extend(_linearize_table_lines(table_lines))
+
+    if not spans and chunk_text.strip():
+        spans.append(chunk_text.strip())
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for sp in spans:
+        if sp not in seen:
+            seen.add(sp)
+            unique.append(sp)
+    return unique
+
+
+def _token_overlap(a: str, b: str) -> float:
+    ta = set(re.findall(r"[a-z0-9]+", a.lower()))
+    tb = set(re.findall(r"[a-z0-9]+", b.lower()))
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / max(len(ta), 1)
+
+
+def _select_candidate_spans(
+    claim: str,
+    evidence: list[RankedCandidate],
+    granularity: Granularity,
+    max_spans: int = 24,
+) -> list[tuple[str, RankedCandidate]]:
+    if granularity == "chunk":
+        return [(chunk.text, chunk) for chunk in evidence]
+
+    pool: list[tuple[float, int, str, RankedCandidate]] = []
+    for chunk_idx, chunk in enumerate(evidence):
+        for span in extract_evidence_spans(chunk.text):
+            score = _token_overlap(claim, span) + (0.1 / (chunk_idx + 1))
+            pool.append((score, chunk_idx, span, chunk))
+
+    pool.sort(key=lambda item: item[0], reverse=True)
+    return [(span, chunk) for _, _, span, chunk in pool[:max_spans]]
 
 
 class ClaimVerifier:
@@ -103,6 +195,7 @@ class ClaimVerifier:
         evidence: list[RankedCandidate],
         entailment_threshold: float = 0.50,
         contradiction_threshold: float = 0.55,
+        granularity: Granularity = "span",
     ) -> VerificationReport:
         claims = split_claims(answer)
         if not claims:
@@ -128,7 +221,12 @@ class ClaimVerifier:
                 )
                 continue
 
-            pairs = [(chunk.text, claim) for chunk in evidence]
+            span_items = _select_candidate_spans(
+                claim,
+                evidence,
+                granularity=granularity,
+            )
+            pairs = [(span, claim) for span, _ in span_items]
             scores = self.score_nli_pairs(pairs)
 
             best_ent_idx = max(
@@ -144,7 +242,7 @@ class ClaimVerifier:
             best_con = scores[best_con_idx].get("contradiction", 0.0)
 
             if best_ent >= entailment_threshold and best_ent >= best_con:
-                src = evidence[best_ent_idx]
+                span_text, src = span_items[best_ent_idx]
                 verdicts.append(
                     ClaimVerdict(
                         claim=claim,
@@ -156,10 +254,11 @@ class ClaimVerifier:
                         cited_doc_id=src.doc_id,
                         cited_chunk_id=src.chunk_id,
                         cited_pages=src.page_numbers,
+                        cited_span=span_text[:200],
                     )
                 )
             elif best_con >= contradiction_threshold:
-                src = evidence[best_con_idx]
+                span_text, src = span_items[best_con_idx]
                 verdicts.append(
                     ClaimVerdict(
                         claim=claim,
@@ -169,6 +268,7 @@ class ClaimVerifier:
                         cited_doc_id=src.doc_id,
                         cited_chunk_id=src.chunk_id,
                         cited_pages=src.page_numbers,
+                        cited_span=span_text[:200],
                     )
                 )
             else:
