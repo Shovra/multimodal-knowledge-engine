@@ -90,7 +90,7 @@ def _linearize_table_lines(lines: list[str]) -> list[str]:
     return spans
 
 
-def extract_evidence_spans(chunk_text: str, max_window: int = 3) -> list[str]:
+def extract_evidence_spans(chunk_text: str, max_window: int = 2) -> list[str]:
     lines = chunk_text.splitlines()
     table_lines = [ln for ln in lines if ln.lstrip().startswith("|")]
     prose_lines = [ln for ln in lines if not ln.lstrip().startswith("|")]
@@ -148,7 +148,7 @@ def _select_candidate_spans(
     claim: str,
     evidence: list[RankedCandidate],
     granularity: Granularity,
-    max_spans: int = 12,
+    max_spans: int = 4,
 ) -> list[tuple[str, RankedCandidate]]:
     if granularity == "chunk":
         return [(normalize_for_nli(chunk.text), chunk) for chunk in evidence]
@@ -166,7 +166,7 @@ def _select_candidate_spans(
 def _build_premise(span: str, src: RankedCandidate) -> str:
     if not src.doc_context:
         return span
-    return f"{src.doc_context} Evidence: {span}"
+    return f"{src.doc_context[:420]} Evidence: {span}"
 
 
 class ClaimVerifier:
